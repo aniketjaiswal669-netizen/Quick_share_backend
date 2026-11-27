@@ -48,7 +48,7 @@ async def handle_client(websocket):
     print(f"Time     : {utc_now()}")
     print("=" * 50)
 
-    ip_address = websocket.client.host if websocket.client else None
+    # ip_address = websocket.client.host if websocket.client else None
    
 
     websocket.user_data = {
