@@ -1,3 +1,5 @@
+# import asyncio
+
 from fastapi import FastAPI, UploadFile, Form, File, Query, Path
 import data_models, router
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,6 +20,8 @@ def room(room_data: data_models.room):
     return router.room(
         room_data.room_id,
         room_data.action
+        # ,
+        # room_data.ip_address
     )
 
 
@@ -49,7 +53,7 @@ def get_messages(
 
 
 @app.post("/room/out")
-def room_out(
+async def room_out(
     room_id: str = Query(..., min_length=6, max_length=15),
     session_token: str = Query(..., min_length=1)
 ):
@@ -118,3 +122,27 @@ def delete_room_api(data: data_models.DeleteRoomRequest):
         session_token=data.session_token
     )
 
+@app.patch("/room/new-type")
+def change_room_type_api(data: data_models.ChangeRoomTypeRequest):
+    return router.change_room_type_api(
+        room_id=data.room_id,
+        session_token=data.session_token,
+        new_type=data.new_type
+    )
+
+@app.delete("/room/remove-user")
+async def remove_user_api(data: data_models.RemoveUserRequest):
+    return await router.remove_user(
+        room_id=data.room_id,
+        session_token=data.session_token,
+        user_name=data.user_name
+    )
+@app.get("/room/get_my_details")
+def get_my_details_api(
+    room_id: str = Query(..., min_length=6, max_length=15),
+    session_token: str = Query(..., min_length=1)
+):
+    return router.get_my_details(
+        room_id=room_id,
+        session_token=session_token
+    )

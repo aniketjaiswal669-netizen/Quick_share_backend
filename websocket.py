@@ -10,6 +10,7 @@ from websocket_function import (
     authenticate,
     add_client,
     remove_client,
+    broadcast_to_room,
     broadcast_active_users,
     handle_chat_message,
     delete_message_event,
@@ -27,9 +28,10 @@ from websocket_function import (
 async def handle_client(websocket):
 
     print("\n[WEBSOCKET] New connection attempt...")
+   
 
     user, session_token = await authenticate(websocket)
-
+    print(user)
     if not user:
         print("[AUTH FAILED] User authentication failed.")
         return
@@ -45,6 +47,9 @@ async def handle_client(websocket):
     print(f"Role     : {user_type}")
     print(f"Time     : {utc_now()}")
     print("=" * 50)
+
+    ip_address = websocket.client.host if websocket.client else None
+   
 
     websocket.user_data = {
         "room_id": room_id,
@@ -63,7 +68,8 @@ async def handle_client(websocket):
                 "type": "connection",
                 "room_id": room_id,
                 "user_name": user_name,
-                "user_type": user_type,
+                "user_type": user_type
+                #  , "ip_address": ip_address
             })
         )
 
@@ -215,6 +221,18 @@ async def handle_client(websocket):
 
         remove_client(room_id, websocket)
 
+        await broadcast_active_users(room_id)
+        print(f"[ACTIVE USERS] Broadcast updated for room {room_id}")
+
+        await broadcast_to_room(
+            room_id,
+            json.dumps({
+                "type": "user_left",
+                "room_id": room_id,
+                "user_name": user_name,
+            }),
+        )
+
         db.user_collection.update_one(
             {
                 "room_id": room_id,
@@ -277,8 +295,11 @@ async def handle_client(websocket):
             )
             next_admin=user_list[0]
             print(next_admin["user_name"])
+
             if next_admin:
                 next_admin_username = next_admin["user_name"]
+                print(next_admin_username)
+
                 result = db.user_collection.update_one(
                     {
                         "room_id": room_id,

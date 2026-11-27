@@ -4,7 +4,7 @@ from fastapi import HTTPException,UploadFile,Form
 from bson import ObjectId
 from fastapi.responses import Response
 import base64
-from websocket_function import broadcast_to_room,notify_admin_promoted
+from websocket_function import broadcast_to_room,notify_admin_promoted,broadcast_active_users,disconnect_user
 import json
 
 ALLOWED_TYPES = {
@@ -19,14 +19,14 @@ ALLOWED_TYPES = {
 
 
 
-def room(room_id, action):
-
+def room(room_id, action 
+        #  ,ip_address
+         ):
     existing_room = db.rooms_collection.find_one({
         "room_id": room_id
     })
 
     action = action.lower()
-
     if action == "create":
 
         if existing_room is not None:
@@ -43,6 +43,7 @@ def room(room_id, action):
             "room_id": room_id,
             "created_by": user_name,
             "created_at": now,
+            "is_open": True
         }
 
         db.rooms_collection.insert_one(room_data)
@@ -55,6 +56,8 @@ def room(room_id, action):
             "left_at":"",
             "user_type": "admin",
             "status": "online"
+            # ,
+            # "ip_address": ip_address
         }
 
         db.user_collection.insert_one(user_data)
@@ -68,10 +71,10 @@ def room(room_id, action):
 
     elif action == "join":
 
-        if existing_room is None:
+        if existing_room is None or existing_room.get("is_open") is False:
             raise HTTPException(
                 status_code=404,
-                detail="Room does not exist"
+                detail="Room does not exist or is closed"
             )
 
         user_name = random_generation.random_user_name(room_id)
@@ -86,6 +89,7 @@ def room(room_id, action):
             "left_at":"",
             "user_type": "user",
             "status": "online"
+            # , "ip_address": ip_address
         }
 
         db.user_collection.insert_one(user_data)
@@ -250,6 +254,7 @@ def room_out(room_id, session_token):
             detail="Transfer admin privileges before leaving the room"
         )
     
+
     db.user_collection.update_one(
        {"session_token": session_token},
        {
@@ -434,7 +439,7 @@ def download_file(file_id: str, session_token: str):
         }
     )
 
-def get_room_users(room_id, session_token):
+def get_room_users(room_id, session_token ):
     admin = db.user_collection.find_one({
         "room_id": room_id,
         "session_token": session_token,
@@ -514,7 +519,8 @@ def transfer_admin(room_id, session_token, user_name):
         {
             "_id": target_user["_id"],
             "room_id": room_id,
-            "user_type": "user"
+            "user_type": "user",
+            "user_name":user_name
         },
         {
             "$set": {"user_type": "admin"}
@@ -582,4 +588,128 @@ def delete_room(room_id: str, session_token: str):
         "success": True,
         "room_id": room_id,
         "message": "Room deleted successfully"
+    }
+
+
+def change_room_type_api(room_id: str, session_token: str, new_type: bool):
+    admin = db.user_collection.find_one({
+        "room_id": room_id,
+        "session_token": session_token,
+        "user_type": "admin"
+    })
+
+    if not admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the current room admin can change the room type"
+        )
+
+    if new_type not in [True, False]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid room type. Must be a boolean value"
+        )
+
+    result = db.rooms_collection.update_one(
+        {"room_id": room_id},
+        {"$set": {"is_open": new_type}}
+    )
+
+    if result.modified_count == 0:
+        raise HTTPException(
+            status_code=409,
+            detail="Room type could not be changed"
+        )
+
+    return {
+        "success": True,
+        "room_id": room_id,
+        "new_type": new_type,
+        "message": f"Room type changed to {new_type} successfully"
+    }
+
+# ###for removing user from room by admin
+
+
+
+async def remove_user(room_id: str, session_token: str, user_name: str):
+
+    # 1. Verify current admin
+    admin = db.user_collection.find_one({
+        "room_id": room_id,
+        "session_token": session_token,
+        "user_type": "admin",
+        "left_at": ""
+    })
+
+    if not admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the current room admin can remove users"
+        )
+
+    # 2. Find the target user
+    target_user = db.user_collection.find_one({
+        "room_id": room_id,
+        "user_name": user_name,
+        "user_type": "user",
+        "left_at": ""
+    })
+
+    if not target_user:
+        raise HTTPException(
+            status_code=404,
+            detail="Active user not found in this room"
+        )
+
+    # 3. Update database
+    result = db.user_collection.delete_one(
+        {
+            "_id": target_user["_id"],
+            "room_id": room_id
+        }
+    )
+
+    if result.deleted_count != 1:
+        raise HTTPException(
+            status_code=409,
+            detail="Could not remove user"
+        )
+
+    # 4. Disconnect target user's WebSocket
+    disconnected = await disconnect_user(
+        room_id,
+        user_name
+    )
+
+    # 5. Update active users for remaining clients
+    await broadcast_active_users(room_id)
+
+    return {
+        "success": True,
+        "room_id": room_id,
+        "removed_user": user_name,
+        "websocket_disconnected": disconnected,
+        "message": f"{user_name} has been kicked out of the group"
+    }
+
+
+def get_my_details(room_id: str, session_token: str):
+    user = db.user_collection.find_one({
+        "room_id": room_id,
+        "session_token": session_token
+    })
+
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid room ID or session token"
+        )
+
+    return {
+        "room_id": room_id,
+        "user_name": user["user_name"],
+        "user_type": user["user_type"],
+        "joined_at": user["joined_at"],
+        "session_token": user["session_token"]
     }

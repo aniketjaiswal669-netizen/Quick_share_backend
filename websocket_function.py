@@ -42,12 +42,9 @@ def get_session_token(websocket):
 
 
 def get_user(session_token):
-    """
-    Get user from MongoDB using session token.
-    """
-
     return db.user_collection.find_one({
-        "session_token": session_token
+        "session_token": session_token,
+        "left_at": ""
     })
 
 
@@ -61,6 +58,7 @@ async def authenticate(websocket):
     """
 
     session_token = get_session_token(websocket)
+    # ip_address = websocket.client.host if websocket.client else None
 
     if not session_token:
         await websocket.close(
@@ -87,7 +85,8 @@ async def authenticate(websocket):
         )
         return None, None
 
-    return user, session_token
+    return user, session_token 
+    # , ip_address
 
 
 # ============================================================
@@ -262,10 +261,16 @@ async def broadcast_active_users(room_id):
 
     active_users = get_active_users(room_id)
 
+    admin = db.user_collection.find_one({
+    "room_id": room_id,
+    "user_type": "admin"
+    })
+
     response = json.dumps({
         "type": "active_users",
         "count": len(active_users),
-        "users": active_users
+        "users": active_users,
+        "admin": admin.get("user_name") if admin else None
     })
 
     await broadcast_to_room(
@@ -718,3 +723,50 @@ async def notify_admin_promoted(
         target_user_name,
         message
     )
+
+
+
+
+
+
+# ####
+
+
+
+async def disconnect_user(room_id, target_user_name):
+
+    if room_id not in rooms:
+        return False
+
+    clients = list(rooms[room_id])
+
+    for client in clients:
+
+        user_data = getattr(client, "user_data", None)
+
+        if user_data and user_data.get("user_name") == target_user_name:
+
+            try:
+                await client.send(json.dumps({
+                    "type": "user_removed",
+                    "room_id": room_id,
+                    "user_name": target_user_name,
+                    "message": "You have been removed from the room"
+                }))
+
+                await client.close(
+                    code=4003,
+                    reason="You have been removed from the room"
+                )
+
+            except Exception as e:
+                print("Disconnect user error:", e)
+
+            finally:
+                remove_client(room_id, client)
+
+            return True
+
+    return False
+
+
